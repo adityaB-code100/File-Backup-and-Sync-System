@@ -7,8 +7,15 @@ from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponen
 
 logger = logging.getLogger(__name__)
 
-# Backend API URL (configurable via environment variable)
-BACKEND_URL = os.getenv("VAULTCLOUD_BACKEND_URL", "http://localhost:8000/api").rstrip("/")
+try:
+    import config
+    if not hasattr(config, "get_backend_url"):
+        raise ImportError("Shadowed config module")
+except ImportError:
+    from app import config
+
+# Centralized Backend API URL (kept for backward-compatible module imports)
+BACKEND_URL = config.BACKEND_URL
 
 def is_transient_error(exception: Exception) -> bool:
     """Predicate for tenacity retry: only retries transient HTTP/network errors."""
@@ -54,21 +61,39 @@ def hash_file(path: str) -> str:
             h.update(chunk)
     return h.hexdigest()
 
+def _rewind_files(files_arg) -> None:
+    """Resets seekable file streams before retrying an upload (e.g. after 401 refresh)."""
+    if not files_arg:
+        return
+    entries = files_arg.values() if isinstance(files_arg, dict) else [item[1] for item in files_arg]
+    for entry in entries:
+        file_obj = entry[1] if isinstance(entry, tuple) and len(entry) >= 2 else entry
+        if hasattr(file_obj, "seekable") and file_obj.seekable():
+            file_obj.seek(0)
+
+
 def _api_request(auth, method, endpoint, **kwargs):
     """Helper to perform authenticated requests with token refresh support."""
-    url = f"{BACKEND_URL.rstrip('/')}/{endpoint.lstrip('/')}"
-    headers = kwargs.pop("headers", {})
+    base_url = config.resolve_auth_backend_url(auth)
+    url = f"{base_url}/{endpoint.lstrip('/')}"
+    headers = config.build_request_headers(kwargs.pop("headers", {}), backend_url=base_url)
     headers.update(auth.get_auth_header())
-    
-    resp = requests.request(method, url, headers=headers, **kwargs)
-    
-    if resp.status_code == 401:
-        # Try refreshing token and retry
-        logger.info("Got 401 Unauthorized, attempting to refresh token...")
-        auth.do_refresh()
-        headers.update(auth.get_auth_header())
+    kwargs.setdefault("timeout", config.REQUEST_TIMEOUT)
+
+    try:
         resp = requests.request(method, url, headers=headers, **kwargs)
-        
+
+        if resp.status_code == 401:
+            # Try refreshing token, rewind any upload stream, and retry
+            logger.info("Got 401 Unauthorized, attempting to refresh token...")
+            auth.do_refresh()
+            headers.update(auth.get_auth_header())
+            _rewind_files(kwargs.get("files"))
+            resp = requests.request(method, url, headers=headers, **kwargs)
+    except (requests.Timeout, requests.ConnectionError) as e:
+        logger.warning(config.format_connection_error(e, url))
+        raise
+
     resp.raise_for_status()
     return resp
 
@@ -145,9 +170,10 @@ def upload_file(auth, local_path: str, cloud_id: str = None, parent_id: str = No
                 data['device_id'] = device_id
                 
             resp = _api_request(
-                auth, "PUT", f"/files/{cloud_id}/content/", 
+                auth, "PUT", f"/files/{cloud_id}/content/",
                 files={"file": (filename, f)},
-                data=data
+                data=data,
+                timeout=config.UPLOAD_TIMEOUT,
             )
             return resp.json()
         else:
@@ -160,9 +186,10 @@ def upload_file(auth, local_path: str, cloud_id: str = None, parent_id: str = No
             if device_id is not None:
                 data["device_id"] = device_id
             resp = _api_request(
-                auth, "POST", "/files/", 
+                auth, "POST", "/files/",
                 files={"file": (filename, f)},
-                data=data
+                data=data,
+                timeout=config.UPLOAD_TIMEOUT,
             )
             return resp.json()
 
@@ -170,20 +197,32 @@ def upload_file(auth, local_path: str, cloud_id: str = None, parent_id: str = No
 def download_file(auth, cloud_id: str, local_path: str):
     """Streams file directly to disk."""
     os.makedirs(os.path.dirname(os.path.abspath(local_path)), exist_ok=True)
-    
-    url = f"{BACKEND_URL.rstrip('/')}/files/{cloud_id}/content/"
-    headers = auth.get_auth_header()
-    
-    with requests.get(url, headers=headers, stream=True) as resp:
-        if resp.status_code == 401:
-            auth.do_refresh()
-            headers = auth.get_auth_header()
-            resp = requests.get(url, headers=headers, stream=True)
-            
-        resp.raise_for_status()
-        with open(local_path, "wb") as f:
-            for chunk in resp.iter_content(chunk_size=8192):
-                f.write(chunk)
+
+    base_url = config.resolve_auth_backend_url(auth)
+    url = f"{base_url}/files/{cloud_id}/content/"
+    headers = config.build_request_headers(auth.get_auth_header(), backend_url=base_url)
+
+    try:
+        with requests.get(url, headers=headers, stream=True, timeout=config.UPLOAD_TIMEOUT) as resp:
+            if resp.status_code == 401:
+                auth.do_refresh()
+                headers = config.build_request_headers(auth.get_auth_header(), backend_url=base_url)
+                with requests.get(url, headers=headers, stream=True, timeout=config.UPLOAD_TIMEOUT) as retry_resp:
+                    retry_resp.raise_for_status()
+                    with open(local_path, "wb") as f:
+                        for chunk in retry_resp.iter_content(chunk_size=8192):
+                            if chunk:
+                                f.write(chunk)
+                return
+
+            resp.raise_for_status()
+            with open(local_path, "wb") as f:
+                for chunk in resp.iter_content(chunk_size=8192):
+                    if chunk:
+                        f.write(chunk)
+    except (requests.Timeout, requests.ConnectionError) as e:
+        logger.warning(config.format_connection_error(e, url))
+        raise
 
 @_retry_policy
 def get_cloud_md5(auth, cloud_id: str) -> str | None:

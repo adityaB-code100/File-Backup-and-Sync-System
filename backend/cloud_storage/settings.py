@@ -11,16 +11,30 @@ dotenv.load_dotenv(BASE_DIR / '.env')
 
 SECRET_KEY = os.getenv('SECRET_KEY', 'django-insecure-default-key-change-me')
 JWT_SIGNING_KEY = os.getenv('JWT_SIGNING_KEY', SECRET_KEY)
+ADMIN_JWT_SIGNING_KEY = os.getenv('ADMIN_JWT_SIGNING_KEY', '')
+ADMIN_EMAIL = (os.getenv('ADMIN_EMAIL') or '').strip().lower()
 FILE_ENCRYPTION_KEK = os.getenv('FILE_ENCRYPTION_KEK', '')
 
-# Mail & OTP Microservice Settings
-OTP_SERVER_URL = os.getenv('OTP_SERVER_URL', 'http://127.0.0.1:8001').rstrip('/')
+# Mail & OTP Microservice Settings (internal PC 1 loopback only; never expose via ngrok)
+OTP_SERVER_URL = (
+    os.getenv('OTP_SERVER_URL')
+    or os.getenv('OTP_SERVICE_URL')
+    or 'http://127.0.0.1:8001'
+).rstrip('/')
 OTP_SERVICE_SECRET = os.getenv('OTP_SERVICE_SECRET', 'vaultcloud-internal-otp-secret-key-32b')
 
 DEBUG = os.getenv('DEBUG', 'True').lower() in ('true', '1', 'yes')
 TESTING = 'test' in sys.argv
 
 ALLOWED_HOSTS = [host.strip() for host in os.getenv('ALLOWED_HOSTS', 'localhost,127.0.0.1').split(',') if host.strip()]
+# Optional narrowly scoped ngrok domain suffix allowlist (e.g. ".ngrok-free.app,.ngrok-free.dev")
+NGROK_ALLOWED_HOST_SUFFIXES = [
+    suffix.strip() for suffix in os.getenv('NGROK_ALLOWED_HOST_SUFFIXES', '').split(',') if suffix.strip()
+]
+for _suffix in NGROK_ALLOWED_HOST_SUFFIXES:
+    _normalized_suffix = _suffix if _suffix.startswith('.') else f'.{_suffix}'
+    if _normalized_suffix not in ALLOWED_HOSTS:
+        ALLOWED_HOSTS.append(_normalized_suffix)
 if 'testserver' not in ALLOWED_HOSTS:
     ALLOWED_HOSTS.append('testserver')
 
@@ -37,20 +51,19 @@ INSTALLED_APPS = [
     'accounts',
     'files',
     'storage',
+    'admin_panel',
 ]
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    'corsheaders.middleware.CorsMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
-    'corsheaders.middleware.CorsMiddleware',
     'cloud_storage.middleware.RequestLoggingMiddleware',
-    'django.middleware.security.SecurityMiddleware',
-    'django.middleware.common.CommonMiddleware',
 ]
 
 ROOT_URLCONF = 'cloud_storage.urls'
@@ -147,6 +160,9 @@ REST_FRAMEWORK = {
         'user': '100/minute',
         'uploads': '30/minute',
         'auth': '5/minute',
+        'admin_login': '5/minute',
+        'admin_otp_request': '5/minute',
+        'admin_otp_verify': '10/minute',
     },
     'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.LimitOffsetPagination',
     'PAGE_SIZE': 20,
@@ -164,14 +180,33 @@ SIMPLE_JWT = {
     'AUTH_HEADER_TYPES': ('Bearer',),
 }
 
-# CORS Configuration
+# CORS & CSRF Configuration
+from corsheaders.defaults import default_headers
+
 CORS_ALLOW_ALL_ORIGINS = DEBUG
-if not CORS_ALLOW_ALL_ORIGINS:
-    CORS_ALLOWED_ORIGINS = [
-        origin.strip() for origin in os.getenv('CORS_ALLOWED_ORIGINS', 'http://localhost:5173').split(',') if origin.strip()
-    ]
+CORS_ALLOWED_ORIGINS = [
+    origin.strip() for origin in os.getenv('CORS_ALLOWED_ORIGINS', 'http://localhost:5173,http://127.0.0.1:5173').split(',') if origin.strip()
+]
 CORS_ALLOW_CREDENTIALS = True
+CORS_ALLOW_HEADERS = list(default_headers) + [
+    'ngrok-skip-browser-warning',
+    'x-device-id',
+    'x-operation-id',
+    'x-correlation-id',
+]
 CORS_EXPOSE_HEADERS = ['Content-Type', 'X-Correlation-ID', 'X-Content-Hash']
+
+CSRF_TRUSTED_ORIGINS = [
+    origin.strip() for origin in os.getenv('CSRF_TRUSTED_ORIGINS', '').split(',') if origin.strip()
+]
+for _origin in CORS_ALLOWED_ORIGINS:
+    if _origin not in CSRF_TRUSTED_ORIGINS:
+        CSRF_TRUSTED_ORIGINS.append(_origin)
+for _suffix in NGROK_ALLOWED_HOST_SUFFIXES:
+    _normalized_suffix = _suffix if _suffix.startswith('.') else f'.{_suffix}'
+    _https_wildcard = f'https://*{_normalized_suffix}'
+    if _https_wildcard not in CSRF_TRUSTED_ORIGINS:
+        CSRF_TRUSTED_ORIGINS.append(_https_wildcard)
 
 # Security Settings for Production (HTTPS/TLS)
 if not DEBUG:

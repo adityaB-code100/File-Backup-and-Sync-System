@@ -21,6 +21,7 @@ from files.crypto_utils import (
 )
 import mongoengine as me
 from files.lock_service import FileLockService
+from admin_panel.telemetry import record_sync_event
 
 def _find_available_name(base_name: str, parent_folder, owner) -> str:
     """Return base_name if unused in the given folder, otherwise return
@@ -165,6 +166,11 @@ class FileListCreateView(APIView):
                 temp_stream, temp_dest, kek_bytes, max_size_bytes=max_size
             )
         except UploadSizeLimitExceeded as exc:
+            record_sync_event(
+                user=user, operation='upload', status='failed',
+                device_id=request.headers.get('X-Device-Id', ''),
+                error_code='FILE_TOO_LARGE', error_message='Upload exceeded max size limit.',
+            )
             return Response({
                 "error": f"File size exceeds the maximum allowed upload size of {max_size // (1024*1024)} MB.",
                 "code": "FILE_TOO_LARGE",
@@ -175,6 +181,11 @@ class FileListCreateView(APIView):
         if user.storage_used_bytes + size_bytes > user.storage_quota_bytes:
             if temp_dest.exists():
                 temp_dest.unlink()
+            record_sync_event(
+                user=user, operation='upload', status='failed',
+                size_bytes=size_bytes, device_id=request.headers.get('X-Device-Id', ''),
+                error_code='STORAGE_QUOTA_EXCEEDED', error_message='Storage quota exceeded.',
+            )
             return Response({
                 "error": f"Storage quota exceeded. Used: {user.storage_used_bytes}, Limit: {user.storage_quota_bytes}, File: {size_bytes}",
                 "code": "STORAGE_QUOTA_EXCEEDED"
@@ -243,6 +254,11 @@ class FileListCreateView(APIView):
         except Exception as e:
             logger.warning(f"[backup] Secondary replication failed: {e}")
 
+        record_sync_event(
+            user=user, operation='upload', status='success',
+            file_id=str(file_record.id), size_bytes=size_bytes,
+            device_id=request.headers.get('X-Device-Id', ''),
+        )
         return Response(file_record.to_dict(), status=status.HTTP_201_CREATED)
 
 class FileDetailView(APIView):
@@ -352,11 +368,21 @@ class FileContentView(APIView):
         source_path = Path(ver.storage_path)
 
         if not source_path.exists():
+            record_sync_event(
+                user=request.user, operation='download', status='failed',
+                file_id=str(file_record.id), device_id=request.headers.get('X-Device-Id', ''),
+                error_code='FILE_MISSING', error_message='Stored file blob missing from disk.',
+            )
             return Response({"error": "Stored file blob missing from disk", "code": "FILE_MISSING"}, status=status.HTTP_404_NOT_FOUND)
 
         kek_bytes = get_master_kek()
         stream_gen = decrypt_file_stream(source_path, ver.wrapped_dek, ver.dek_iv, ver.iv, kek_bytes)
 
+        record_sync_event(
+            user=request.user, operation='download', status='success',
+            file_id=str(file_record.id), size_bytes=ver.size_bytes,
+            device_id=request.headers.get('X-Device-Id', ''),
+        )
         response = StreamingHttpResponse(stream_gen, content_type='application/octet-stream')
         response['Content-Disposition'] = f'attachment; filename="{file_record.name}"'
         response['Content-Length'] = str(ver.size_bytes)
@@ -384,6 +410,11 @@ class FileContentView(APIView):
         if expected_version is not None:
             current_version = file_record.current_version.version_number if file_record.current_version else 0
             if int(expected_version) != current_version:
+                record_sync_event(
+                    user=user, operation='conflict', status='conflict',
+                    file_id=str(file_record.id), device_id=str(device_id or ''),
+                    error_code='CONFLICT', error_message='Version conflict during upload.',
+                )
                 return Response({"error": "Version conflict", "code": "CONFLICT"}, status=status.HTTP_409_CONFLICT)
 
         file_obj = request.FILES.get('file')
@@ -411,6 +442,11 @@ class FileContentView(APIView):
                 stream, temp_dest, kek_bytes, max_size_bytes=max_size
             )
         except UploadSizeLimitExceeded as exc:
+            record_sync_event(
+                user=user, operation='upload', status='failed',
+                file_id=str(file_record.id), device_id=str(device_id or ''),
+                error_code='FILE_TOO_LARGE', error_message='Upload exceeded max size limit.',
+            )
             return Response({
                 "error": f"File size exceeds the maximum allowed upload size of {max_size // (1024*1024)} MB.",
                 "code": "FILE_TOO_LARGE",
@@ -420,6 +456,11 @@ class FileContentView(APIView):
         if user.storage_used_bytes + size_bytes > user.storage_quota_bytes:
             if temp_dest.exists():
                 temp_dest.unlink()
+            record_sync_event(
+                user=user, operation='upload', status='failed',
+                file_id=str(file_record.id), size_bytes=size_bytes, device_id=str(device_id or ''),
+                error_code='STORAGE_QUOTA_EXCEEDED', error_message='Storage quota exceeded.',
+            )
             return Response({
                 "error": "Storage quota exceeded.",
                 "code": "STORAGE_QUOTA_EXCEEDED"
@@ -479,4 +520,9 @@ class FileContentView(APIView):
         except Exception as e:
             logger.warning(f"[backup] Secondary replication failed: {e}")
 
+        record_sync_event(
+            user=user, operation='upload', status='success',
+            file_id=str(file_record.id), size_bytes=size_bytes,
+            device_id=str(device_id or ''),
+        )
         return Response(file_record.to_dict(), status=status.HTTP_200_OK)

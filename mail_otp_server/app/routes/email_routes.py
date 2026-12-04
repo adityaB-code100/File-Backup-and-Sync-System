@@ -1,7 +1,7 @@
 import logging
 from flask import Blueprint, request, jsonify
 from pydantic import ValidationError
-from app.schemas.otp_schemas import EmailSendOTPRequest, EmailVerifyOTPRequest
+from app.schemas.otp_schemas import EmailSendOTPRequest, EmailVerifyOTPRequest, EmailDeliverAdminOTPRequest
 from app.services.otp_service import otp_service, CooldownActiveError
 from app.services.smtp_service import (
     smtp_service,
@@ -137,3 +137,53 @@ def verify_email_otp():
         "valid": True,
         "message": "Email verified successfully."
     }), 200
+
+
+@email_bp.route("/deliver-admin", methods=["POST"])
+@require_service_secret
+def deliver_admin_login_otp():
+    """
+    Internal-only SMTP delivery endpoint for Master Admin login OTPs (purpose='ADMIN_LOGIN').
+    Does NOT store the OTP in normal user memory store and NEVER returns the OTP in the response.
+    """
+    data = request.get_json(force=True, silent=True) or {}
+    try:
+        payload = EmailDeliverAdminOTPRequest(**data)
+    except ValidationError as ve:
+        return jsonify({"detail": _clean_pydantic_errors(ve)}), 422
+
+    email_clean = payload.email.lower().strip()
+    try:
+        smtp_service.send_email_otp(
+            to_email=email_clean,
+            otp=payload.otp.strip(),
+            purpose=payload.purpose,
+        )
+        return jsonify({
+            "success": True,
+            "message": "Administrator verification code dispatched.",
+        }), 200
+    except SMTPAuthError as ae:
+        logger.error(f"Admin OTP SMTP Auth Error: {ae.message}")
+        return jsonify({"detail": "Failed to deliver admin verification email: mail authentication rejected."}), 502
+    except SMTPDnsError as de:
+        logger.error(f"Admin OTP SMTP DNS Error: {de.message}")
+        return jsonify({"detail": "Failed to deliver admin verification email: mail server DNS lookup failed."}), 503
+    except SMTPTimeoutError as te:
+        logger.error(f"Admin OTP SMTP Timeout: {te.message}")
+        return jsonify({"detail": "Failed to deliver admin verification email: mail server timed out."}), 504
+    except (SMTPConnectionError, SMTPTlsError) as ce:
+        logger.error(f"Admin OTP SMTP Connection/TLS Error: {ce.message}")
+        return jsonify({"detail": "Failed to deliver admin verification email: mail server connection failed."}), 502
+    except (SMTPRecipientRejectedError, SMTPSenderRejectedError) as re_err:
+        logger.error(f"Admin OTP SMTP Address Rejected: {re_err.message}")
+        return jsonify({"detail": f"Failed to deliver admin verification email: {re_err.message}"}), 400
+    except SMTPConfigurationError as cfg_err:
+        logger.error(f"Admin OTP SMTP Config Error: {cfg_err.message}")
+        return jsonify({"detail": "Mail delivery is not properly configured on the server."}), 503
+    except SMTPBaseError as se:
+        logger.error(f"Admin OTP SMTP Error: {se.message}")
+        return jsonify({"detail": f"Failed to deliver admin verification email: {se.message}"}), 502
+    except Exception as exc:
+        logger.error(f"Unhandled error in deliver_admin_login_otp: {exc}", exc_info=True)
+        return jsonify({"detail": "Failed to deliver admin verification email due to an internal server error."}), 500

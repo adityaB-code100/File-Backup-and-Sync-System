@@ -100,6 +100,7 @@ class SMTPService:
             "registration": "Complete Your Account Registration",
             "password_reset": "Reset Your VaultCloud Password",
             "email_change": "Verify Your New Email Address",
+            "ADMIN_LOGIN": "Master Admin Console Sign-In Verification",
         }
         title = purpose_titles.get(purpose, "Your Verification Code")
 
@@ -285,6 +286,7 @@ class SMTPService:
             "registration": "VaultCloud: Your Registration Verification Code",
             "password_reset": "VaultCloud: Your Password Reset Code",
             "email_change": "VaultCloud: Your Email Verification Code",
+            "ADMIN_LOGIN": "VaultCloud Master Admin: Your One-Time Sign-In Code",
         }
         subject = purpose_titles.get(purpose, "VaultCloud Verification Code")
         plain_text = (

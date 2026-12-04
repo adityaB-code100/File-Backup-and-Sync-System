@@ -209,6 +209,13 @@ class LoginView(APIView):
                 status=status.HTTP_401_UNAUTHORIZED
             )
 
+        # Enforce account suspension status
+        if getattr(user, 'is_suspended', False):
+            return Response({
+                "error": "This account has been suspended by an administrator.",
+                "code": "ACCOUNT_SUSPENDED",
+            }, status=status.HTTP_403_FORBIDDEN)
+
         # Enforce email verification (desktop agent and web)
         if not getattr(user, 'is_email_verified', False):
             # Dispatch fresh verification OTP so user can verify immediately
@@ -223,6 +230,9 @@ class LoginView(APIView):
                 "email": user.email,
                 "requires_verification": True
             }, status=status.HTTP_403_FORBIDDEN)
+
+        user.last_login_at = datetime.utcnow()
+        user.save()
 
         tokens = get_tokens_for_user(user)
 
@@ -248,6 +258,11 @@ class RefreshTokenView(APIView):
             refresh = RefreshToken(refresh_str)
             user_id = refresh.payload.get('user_id')
             user = User.objects.get(id=user_id)
+            if getattr(user, 'is_suspended', False):
+                return Response(
+                    {"error": "Account is suspended.", "code": "ACCOUNT_SUSPENDED"},
+                    status=status.HTTP_403_FORBIDDEN
+                )
             new_tokens = get_tokens_for_user(user)
             return Response({
                 "access": new_tokens['access'],

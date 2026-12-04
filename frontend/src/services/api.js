@@ -1,12 +1,20 @@
 import axios from 'axios';
 
-const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/api';
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/api').replace(/\/+$/, '');
+
+// Include ngrok warning bypass header only when targeting an ngrok tunnel (or explicitly enabled)
+const isNgrokTarget =
+  /ngrok/i.test(API_BASE) ||
+  import.meta.env.VITE_NGROK_SKIP_BROWSER_WARNING === 'true';
+
+const defaultHeaders = {
+  'Content-Type': 'application/json',
+  ...(isNgrokTarget ? { 'ngrok-skip-browser-warning': 'true' } : {}),
+};
 
 const api = axios.create({
   baseURL: API_BASE,
-  headers: {
-    'Content-Type': 'application/json',
-  },
+  headers: defaultHeaders,
 });
 
 // Attach JWT access token to requests
@@ -69,9 +77,12 @@ api.interceptors.response.use(
       }
 
       try {
-        const res = await axios.post(`${API_BASE}/auth/refresh/`, {
-          refresh: refreshToken,
-        });
+        const refreshHeaders = isNgrokTarget ? { 'ngrok-skip-browser-warning': 'true' } : {};
+        const res = await axios.post(
+          `${API_BASE}/auth/refresh/`,
+          { refresh: refreshToken },
+          { headers: refreshHeaders }
+        );
 
         const { access, refresh } = res.data;
         localStorage.setItem('access_token', access);

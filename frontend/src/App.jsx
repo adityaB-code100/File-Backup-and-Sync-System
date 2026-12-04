@@ -12,6 +12,7 @@ import ForgotPasswordPage from './components/ForgotPasswordPage';
 import DashboardStats from './components/DashboardStats';
 import RightSidebar from './components/RightSidebar';
 import ProfilePage from './components/ProfilePage';
+import AdminPortal from './components/admin/AdminPortal';
 import api from './services/api';
 
 // ── Loading Screen ─────────────────────────────────────────────
@@ -202,6 +203,7 @@ const DashboardLayout = () => {
 const getPageFromPath = () => {
   if (typeof window === 'undefined') return 'landing';
   const path = window.location.pathname.toLowerCase().replace(/\/+$/, '');
+  if (path === '/admin') return 'admin';
   if (path === '/forgot-password') return 'forgot-password';
   if (path === '/login') return 'login';
   if (path === '/register') return 'register';
@@ -223,11 +225,16 @@ const AppRouter = () => {
 
   const navigate = (nextPage) => {
     setPage(nextPage);
-    const targetPath = nextPage === 'landing' ? '/' : `/${nextPage}`;
+    const targetPath = nextPage === 'landing' ? '/' : nextPage === 'admin' ? '/Admin' : `/${nextPage}`;
     if (window.location.pathname !== targetPath) {
       window.history.pushState({}, '', targetPath);
     }
   };
+
+  // Master Admin Console route (/Admin) stays strictly separate from normal user auth
+  if (page === 'admin') {
+    return <AdminPortal />;
+  }
 
   // When user is authenticated, always show dashboard
   if (loading) return <LoadingScreen />;

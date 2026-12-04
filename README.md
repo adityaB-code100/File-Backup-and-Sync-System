@@ -8,7 +8,10 @@
 [![Cryptography](https://img.shields.io/badge/Encryption-AES--256--GCM%20%7C%20STREAM-red.svg)](https://en.wikipedia.org/wiki/Galois/Counter_Mode)
 [![License](https://img.shields.io/badge/License-MIT-lightgrey.svg)](LICENSE)
 
-**VaultCloud** is a self-hosted, enterprise-grade cloud storage and continuous synchronization platform. It unites a **Django REST API** backend, **Rogaway STREAM AES-256-GCM envelope encryption**, a **React + Vite** web dashboard, a dedicated **Flask Mail & OTP microservice**, and an autonomous **Python Tkinter Desktop Agent** with event-driven bidirectional synchronization.
+**VaultCloud** is a self-hosted, enterprise-grade cloud storage and continuous synchronization platform. It unites a **Django REST API** backend, **Rogaway STREAM AES-256-GCM envelope encryption**, a **React + Vite** web dashboard (including a passwordless OTP **Master Admin Console** at `/Admin`), a dedicated **Flask Mail & OTP microservice**, and a **PySide6 Python Desktop Agent** (with Tkinter fallback) providing event-driven bidirectional synchronization.
+
+> [!TIP]
+> **Deploying Across 3 Separate PCs with ngrok?** Follow the complete step-by-step setup, configuration matrix, and demo checklist in [**Three-PC Deployment & Ngrok Guide (`docs/deployment/THREE_PC_DEPLOYMENT_GUIDE.md`)**](docs/deployment/THREE_PC_DEPLOYMENT_GUIDE.md).
 
 ---
 
@@ -17,13 +20,13 @@
 ```mermaid
 graph TD
     subgraph Client Layer
-        Desktop["Desktop Agent (Python/Tkinter)"]
+        Desktop["Desktop Agent (PySide6 / Python)"]
         WebUI["Web Dashboard (React + Vite)"]
     end
 
     subgraph Service Layer
         Backend["Django REST API (:8000)"]
-        OTP["Mail & OTP Service (:5001)"]
+        OTP["Mail & OTP Service (:8001)"]
     end
 
     subgraph Storage Layer
@@ -102,7 +105,7 @@ VaultCloud implements **Server-Side Envelope Encryption (AES-256-GCM)** designed
 |---|---|---|---|
 | Django REST API | `8000` | `PORT` / `VAULTCLOUD_BACKEND_URL` | HTTP / HTTPS |
 | Web Dashboard | `5173` | `PORT` / `VAULTCLOUD_WEB_URL` | HTTP / HTTPS |
-| Mail & OTP Microservice | `5001` | `OTP_SERVICE_PORT` | HTTP / HTTPS |
+| Mail & OTP Microservice | `8001` | `PORT` (`mail_otp_server/.env`) | HTTP (Internal Loopback Only) |
 | MongoDB Database | `27017` | `MONGO_URI` | MongoDB Wire (TLS) |
 
 ---
@@ -135,10 +138,12 @@ pip install -r mail_otp_server/requirements.txt
 
 ### 2. Configure Environment Files
 ```bash
-cp .env.example .env
+cp backend/.env.example backend/.env
 cp mail_otp_server/.env.example mail_otp_server/.env
 cp frontend/.env.example frontend/.env
+cp app/.env.example app/.env
 ```
+*(In single-machine monorepo setups, you can also copy `.env.example` to `.env` at the repository root as a fallback.)*
 Generate a cryptographically secure 256-bit Master KEK and set `FILE_ENCRYPTION_KEK`:
 ```bash
 python -c "import os, base64; print(base64.b64encode(os.urandom(32)).decode())"
@@ -166,8 +171,9 @@ npm run dev
 
 **Terminal 4 — Desktop Agent GUI:**
 ```bash
-python -m app.main
+python app/gui.py
 ```
+*(Or headless folder daemon: `python -m app.main <folder> --email <email> --password <password>`.)*
 
 ---
 
@@ -180,27 +186,45 @@ DEBUG=True
 ALLOWED_HOSTS=localhost,127.0.0.1
 MONGO_URI=mongodb://localhost:27017/cloud_storage_db
 FILE_ENCRYPTION_KEK=your-base64-32-byte-master-kek-here
-OTP_SERVICE_URL=http://localhost:5001
+OTP_SERVER_URL=http://127.0.0.1:8001
 OTP_SERVICE_SECRET=your-shared-internal-otp-secret-here
 VAULTCLOUD_WEB_URL=http://localhost:5173
 VAULTCLOUD_BACKEND_URL=http://localhost:8000/api
 MAX_UPLOAD_SIZE_BYTES=104857600
+
+# Master Admin Console (/Admin) — Passwordless Email OTP Authentication
+ADMIN_JWT_SIGNING_KEY=your-independent-admin-jwt-signing-key
+ADMIN_EMAIL=admin@example.com
+ADMIN_BOOTSTRAP_USERNAME=Admin
 ```
+
+### Master Admin Dashboard Setup (`/Admin` — Passwordless Email OTP)
+1. Apply Django migrations (`python backend/manage.py migrate`).
+2. Set `ADMIN_EMAIL` (and `ADMIN_JWT_SIGNING_KEY`) in `backend/.env` and ensure `mail_otp_server` is running on PC 1 (`127.0.0.1:8001`).
+3. Visit `/Admin`, enter the configured `ADMIN_EMAIL`, and click **Send OTP** to receive a single-use 6-digit login code valid for 5 minutes (60s resend cooldown, max 5 attempts).
+4. **Shell-Only Recovery:** If email delivery is unavailable, an operator with host shell access can run `python backend/manage.py recover_admin --issue-recovery-otp` (or `--status`, `--clear-cooldown`, `--update-email`, `--revoke-sessions`).
 
 ### Mail & OTP Microservice (`mail_otp_server/.env`)
 ```ini
-OTP_SERVICE_PORT=5001
+HOST=127.0.0.1
+PORT=8001
 OTP_SERVICE_SECRET=your-shared-internal-otp-secret-here
-SMTP_SERVER=smtp.gmail.com
+SMTP_HOST=smtp.gmail.com
 SMTP_PORT=587
 SMTP_USE_TLS=True
-SMTP_USER=your-email@gmail.com
+SMTP_USERNAME=your-email@gmail.com
 SMTP_PASSWORD=your-app-specific-password
+SMTP_FROM_EMAIL=your-email@gmail.com
 ```
 
-### Frontend Dashboard (`frontend/.env`)
+### Frontend Dashboard (`frontend/.env`) & Desktop Agent (`app/.env`)
 ```ini
-VITE_API_URL=http://localhost:8000/api
+# frontend/.env (PC 2)
+VITE_API_BASE_URL=http://localhost:8000/api
+
+# app/.env (PC 3)
+VAULTCLOUD_BACKEND_URL=http://localhost:8000/api
+VAULTCLOUD_WEB_URL=http://localhost:5173
 ```
 
 ---

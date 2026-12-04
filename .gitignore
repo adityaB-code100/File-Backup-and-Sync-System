@@ -43,9 +43,11 @@ synced_folder/
 VaultCloudBackup/
 **/VaultCloudBackup/
 
-# --- Documentation (Preserved Locally, Excluded from Public Git Repository) ---
-docs/
-/docs/
+# --- Documentation (Keep 3-PC Deployment Guide tracked for GitHub; exclude internal project docs) ---
+/docs/*
+!/docs/deployment/
+/docs/deployment/*
+!/docs/deployment/THREE_PC_DEPLOYMENT_GUIDE.md
 PROJECT_TECHNICAL_ANALYSIS.md
 VAULTCLOUD_COMPLETE_PROJECT_AUDIT.md
 

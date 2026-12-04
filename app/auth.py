@@ -17,14 +17,21 @@ _KEYRING_SERVICE = "vaultcloud"
 
 logger = logging.getLogger(__name__)
 
+try:
+    import config
+    if not hasattr(config, "get_backend_url"):
+        raise ImportError("Shadowed config module")
+except ImportError:
+    from app import config
+
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 CANONICAL_TOKEN_PATH = os.path.join(APP_DIR, "token.json")
 CANONICAL_CREDS_PATH = os.path.join(APP_DIR, "credentials.json")
 LEGACY_ROOT_TOKEN_PATH = os.path.join(os.path.dirname(APP_DIR), "token.json")
 LEGACY_ROOT_CREDS_PATH = os.path.join(os.path.dirname(APP_DIR), "credentials.json")
 
-BACKEND_URL = os.getenv("VAULTCLOUD_BACKEND_URL", "http://localhost:8000/api")
-VAULTCLOUD_WEB_URL = os.getenv("VAULTCLOUD_WEB_URL", "http://localhost:5173")
+BACKEND_URL = config.BACKEND_URL
+VAULTCLOUD_WEB_URL = config.VAULTCLOUD_WEB_URL
 
 
 def get_forgot_password_url(base_url: str | None = None) -> str:
@@ -35,9 +42,7 @@ def get_forgot_password_url(base_url: str | None = None) -> str:
     - Validates scheme (http/https) and host.
     - Strips userinfo/credentials if present.
     """
-    raw_url = base_url if base_url is not None else os.getenv("VAULTCLOUD_WEB_URL", VAULTCLOUD_WEB_URL)
-    if not raw_url or not isinstance(raw_url, str) or not raw_url.strip():
-        raise ValueError("VAULTCLOUD_WEB_URL is not configured or empty.")
+    raw_url = config.get_web_url(base_url)
 
     from urllib.parse import urlparse
     cleaned = raw_url.strip()
@@ -107,8 +112,8 @@ def _safe_extract_account_info(token_path: str) -> dict | None:
     return None
 
 class VaultCloudAuth:
-    def __init__(self, backend_url=BACKEND_URL, token_path=None, creds_path=None, email=None, password=None):
-        self.backend_url = backend_url.rstrip("/")
+    def __init__(self, backend_url=None, token_path=None, creds_path=None, email=None, password=None):
+        self.backend_url = config.get_backend_url(backend_url) if backend_url is None else backend_url.rstrip("/")
         # Always use absolute paths anchored to APP_DIR by default
         self.token_path = os.path.abspath(token_path) if token_path else CANONICAL_TOKEN_PATH
         self.creds_path = os.path.abspath(creds_path) if creds_path else CANONICAL_CREDS_PATH
@@ -269,8 +274,20 @@ class VaultCloudAuth:
                     "You will be prompted for the password on next launch."
                 )
 
-        logger.info(f"→ Authenticating against {self.backend_url}/auth/login/ for account '{email}'...")
-        resp = requests.post(f"{self.backend_url}/auth/login/", json={"email": email, "password": password})
+        login_url = f"{self.backend_url}/auth/login/"
+        logger.info(f"→ Authenticating against {login_url} for account '{email}'...")
+        req_headers = config.build_request_headers(backend_url=self.backend_url)
+        try:
+            resp = requests.post(
+                login_url,
+                json={"email": email, "password": password},
+                headers=req_headers,
+                timeout=config.REQUEST_TIMEOUT,
+            )
+        except (requests.Timeout, requests.ConnectionError) as e:
+            msg = config.format_connection_error(e, login_url)
+            logger.error(msg)
+            raise type(e)(msg) from e
         resp.raise_for_status()
         data = resp.json()
         self.access_token = data["access"]
@@ -290,8 +307,15 @@ class VaultCloudAuth:
             return
             
         logger.info("Refreshing access token...")
+        refresh_url = f"{self.backend_url}/auth/refresh/"
+        req_headers = config.build_request_headers(backend_url=self.backend_url)
         try:
-            resp = requests.post(f"{self.backend_url}/auth/refresh/", json={"refresh": self.refresh_token})
+            resp = requests.post(
+                refresh_url,
+                json={"refresh": self.refresh_token},
+                headers=req_headers,
+                timeout=config.REQUEST_TIMEOUT,
+            )
             resp.raise_for_status()
             data = resp.json()
             self.access_token = data["access"]
@@ -299,8 +323,11 @@ class VaultCloudAuth:
                 self.refresh_token = data["refresh"]
             self.save_tokens()
             self.current_user = None
-        except requests.RequestException:
-            logger.warning("Token refresh failed. Re-authenticating...")
+        except requests.RequestException as e:
+            if isinstance(e, (requests.Timeout, requests.ConnectionError)):
+                logger.warning(config.format_connection_error(e, refresh_url))
+            else:
+                logger.warning("Token refresh failed. Re-authenticating...")
             self.login()
 
     def get_auth_header(self):
@@ -313,14 +340,26 @@ class VaultCloudAuth:
             return self.current_user
         if not self.access_token:
             self.login()
+        me_url = f"{self.backend_url}/auth/me/"
         try:
-            resp = requests.get(f"{self.backend_url}/auth/me/", headers={"Authorization": f"Bearer {self.access_token}"})
+            headers = config.build_request_headers(
+                {"Authorization": f"Bearer {self.access_token}"},
+                backend_url=self.backend_url,
+            )
+            resp = requests.get(me_url, headers=headers, timeout=config.REQUEST_TIMEOUT)
             if resp.status_code == 401:
                 self.do_refresh()
-                resp = requests.get(f"{self.backend_url}/auth/me/", headers={"Authorization": f"Bearer {self.access_token}"})
+                headers = config.build_request_headers(
+                    {"Authorization": f"Bearer {self.access_token}"},
+                    backend_url=self.backend_url,
+                )
+                resp = requests.get(me_url, headers=headers, timeout=config.REQUEST_TIMEOUT)
             resp.raise_for_status()
             self.current_user = resp.json()
             return self.current_user
+        except (requests.Timeout, requests.ConnectionError) as e:
+            logger.error(config.format_connection_error(e, me_url))
+            return None
         except requests.RequestException as e:
             logger.error(f"Failed to fetch user profile: {e}")
             return None

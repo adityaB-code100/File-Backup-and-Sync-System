@@ -23,6 +23,13 @@ class User(me.Document):
     # Storage Metadata
     storage_quota_bytes = me.IntField(default=5 * 1024 * 1024 * 1024)  # 5 GB default
     storage_used_bytes = me.IntField(default=0)
+
+    # Account Lifecycle & Login Tracking (additive, backward-compatible defaults)
+    is_suspended = me.BooleanField(default=False)
+    suspended_at = me.DateTimeField(null=True, default=None)
+    suspended_reason = me.StringField(default="")
+    last_login_at = me.DateTimeField(null=True, default=None)
+
     created_at = me.DateTimeField(default=datetime.utcnow)
     updated_at = me.DateTimeField(default=datetime.utcnow)
 

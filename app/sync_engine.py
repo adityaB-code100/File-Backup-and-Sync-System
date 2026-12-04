@@ -21,6 +21,12 @@ class ActiveSyncContext:
             active_syncs.discard(self.rel_path)
 
 import db
+try:
+    import config
+    if not hasattr(config, "get_backend_url"):
+        raise ImportError("Shadowed config module")
+except ImportError:
+    from app import config
 from drive_client import (
     hash_file, upload_file, download_file, get_cloud_md5,
     get_or_create_drive_folder, acquire_lock, release_lock, is_file_stable
@@ -144,11 +150,16 @@ def _handle_local_change(auth, path: str, watched_dir: str, device_id: str, even
                 
                 # Update name/parent via PATCH
                 # TODO: enforce lock checking during move in a real scenario
-                base_api = getattr(auth, 'backend_url', 'http://localhost:8000/api').rstrip('/')
+                base_api = config.resolve_auth_backend_url(auth)
                 url = f"{base_api}/files/{cloud_id}/"
-                headers = auth.get_auth_header()
+                headers = config.build_request_headers(auth.get_auth_header(), backend_url=base_api)
                 headers['X-Device-Id'] = device_id
-                requests.patch(url, json={"name": new_filename, "parent_id": parent_id}, headers=headers).raise_for_status()
+                requests.patch(
+                    url,
+                    json={"name": new_filename, "parent_id": parent_id},
+                    headers=headers,
+                    timeout=config.REQUEST_TIMEOUT,
+                ).raise_for_status()
                 
                 current_hash = hash_file(dest_path) if os.path.exists(dest_path) else None
                 db.upsert_record(dest_rel_path, local_hash=current_hash, cloud_id=cloud_id,
@@ -277,8 +288,10 @@ def reconcile_conflict(auth, full_local_path: str, cloud_id: str, watched_dir: s
         download_file(auth, cloud_id, full_local_path)
     
     # fetch updated metadata
-    base_api = getattr(auth, 'backend_url', 'http://localhost:8000/api').rstrip('/')
-    resp = requests.get(f"{base_api}/files/{cloud_id}/", headers=auth.get_auth_header())
+    base_api = config.resolve_auth_backend_url(auth)
+    meta_url = f"{base_api}/files/{cloud_id}/"
+    meta_headers = config.build_request_headers(auth.get_auth_header(), backend_url=base_api)
+    resp = requests.get(meta_url, headers=meta_headers, timeout=config.REQUEST_TIMEOUT)
     resp.raise_for_status()
     meta = resp.json()
     new_version = meta.get("version_number", 1)

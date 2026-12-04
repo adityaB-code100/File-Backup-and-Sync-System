@@ -40,6 +40,13 @@ from typing import Optional
 import requests
 from requests.exceptions import HTTPError
 
+try:
+    import config
+    if not hasattr(config, "get_backend_url"):
+        raise ImportError("Shadowed config module")
+except ImportError:
+    from app import config
+
 logger = logging.getLogger("vaultcloud.reconciler")
 
 # ---------------------------------------------------------------------------
@@ -123,16 +130,17 @@ def _hash_file(path: str) -> Optional[str]:
 
 def _api(auth, method: str, path: str, **kwargs) -> requests.Response:
     """Thin wrapper around authenticated requests with 401-refresh."""
-    base = getattr(auth, 'backend_url', 'http://localhost:8000/api').rstrip('/')
+    base = config.resolve_auth_backend_url(auth)
     url = f"{base}/{path.lstrip('/')}"
-    hdrs = kwargs.pop("headers", {})
+    hdrs = config.build_request_headers(kwargs.pop("headers", {}), backend_url=base)
     hdrs.update(auth.get_auth_header())
-    resp = requests.request(method, url, headers=hdrs, timeout=30, **kwargs)
+    kwargs.setdefault("timeout", config.REQUEST_TIMEOUT)
+    resp = requests.request(method, url, headers=hdrs, **kwargs)
     if resp.status_code == 401:
         logger.info("[recon] 401 received — refreshing token")
         auth.do_refresh()
         hdrs.update(auth.get_auth_header())
-        resp = requests.request(method, url, headers=hdrs, timeout=30, **kwargs)
+        resp = requests.request(method, url, headers=hdrs, **kwargs)
     return resp
 
 

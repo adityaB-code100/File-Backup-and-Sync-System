@@ -9,6 +9,14 @@ import argparse
 import sys
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
+# Load centralized agent configuration early (before other agent modules)
+try:
+    import config
+    if not hasattr(config, "get_backend_url"):
+        raise ImportError("Shadowed config module")
+except ImportError:
+    from app import config
+
 # from app 
 import db
 # from app.
